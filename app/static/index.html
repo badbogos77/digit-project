@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>손글씨 숫자 인식</title>
+  <style>
+    body { font-family: sans-serif; text-align: center; }
+    #pad { background: #000; touch-action: none; border-radius: 8px; }
+    #preview { width: 96px; height: 96px; image-rendering: pixelated; border: 1px solid #999; }
+    button { font-size: 16px; padding: 8px 20px; }
+    #result { font-size: 32px; min-height: 40px; }
+  </style>
+</head>
+<body>
+  <h1>숫자를 크게 그려보세요</h1>
+  <canvas id="pad" width="280" height="280"></canvas>
+  <p><button id="predict">예측</button> <button id="clear">지우기</button></p>
+  <p id="result"></p>
+  <p>모델이 보는 8×8 그림</p>
+  <canvas id="preview" width="8" height="8"></canvas>
+
+  <script>
+    const pad = document.getElementById("pad");
+    const ctx = pad.getContext("2d", { willReadFrequently: true });
+    const preview = document.getElementById("preview").getContext("2d");
+    const result = document.getElementById("result");
+    let drawing = false;
+
+    ctx.strokeStyle = ctx.fillStyle = "#fff";
+    ctx.lineWidth = 22;
+    ctx.lineCap = ctx.lineJoin = "round";
+
+    pad.addEventListener("pointerdown", (e) => {
+      drawing = true;
+      pad.setPointerCapture(e.pointerId);
+      ctx.beginPath();
+      ctx.arc(e.offsetX, e.offsetY, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(e.offsetX, e.offsetY);
+    });
+    pad.addEventListener("pointermove", (e) => {
+      if (!drawing) return;
+      ctx.lineTo(e.offsetX, e.offsetY);
+      ctx.stroke();
+    });
+    pad.addEventListener("pointerup", () => (drawing = false));
+    pad.addEventListener("pointercancel", () => (drawing = false));
+
+    // 그림 -> 획 영역 자르기 -> 32x32 -> 4x4 칸마다 세기 -> 64개 값(0~16)
+    function toPixels() {
+      const { data, width, height } = ctx.getImageData(0, 0, pad.width, pad.height);
+      let minX = width, minY = height, maxX = -1, maxY = -1;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          if (data[(y * width + x) * 4 + 3] > 127) {
+            minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+            minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+          }
+        }
+      }
+      if (maxX < 0) return null; // 빈 화면
+
+      const w = maxX - minX + 1, h = maxY - minY + 1;
+      const scale = 32 / Math.max(w, h);
+      const small = document.createElement("canvas");
+      small.width = small.height = 32;
+      const sctx = small.getContext("2d", { willReadFrequently: true });
+      sctx.drawImage(pad, minX, minY, w, h,
+        (32 - w * scale) / 2, (32 - h * scale) / 2, w * scale, h * scale);
+
+      const s = sctx.getImageData(0, 0, 32, 32).data;
+      const pixels = new Array(64).fill(0);
+      for (let y = 0; y < 32; y++) {
+        for (let x = 0; x < 32; x++) {
+          if (s[(y * 32 + x) * 4 + 3] > 127) {
+            pixels[Math.floor(y / 4) * 8 + Math.floor(x / 4)] += 1;
+          }
+        }
+      }
+      return pixels;
+    }
+
+    function showPreview(pixels) {
+      pixels.forEach((v, i) => {
+        const g = Math.round((v / 16) * 255);
+        preview.fillStyle = `rgb(${g},${g},${g})`;
+        preview.fillRect(i % 8, Math.floor(i / 8), 1, 1);
+      });
+    }
+
+    document.getElementById("predict").onclick = async () => {
+      const pixels = toPixels();
+      if (!pixels) { result.textContent = "먼저 숫자를 그려주세요"; return; }
+      showPreview(pixels);
+      try {
+        const res = await fetch("/predict", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pixels }),
+        });
+        const body = await res.json();
+        result.textContent = res.ok ? `예측: ${body.digit}` : "오류: 모델 서버를 확인하세요";
+      } catch {
+        result.textContent = "오류: 웹 서버를 확인하세요";
+      }
+    };
+
+    document.getElementById("clear").onclick = () => {
+      ctx.clearRect(0, 0, pad.width, pad.height);
+      preview.clearRect(0, 0, 8, 8);
+      result.textContent = "";
+    };
+  </script>
+</body>
+</html>
